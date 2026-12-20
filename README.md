@@ -4,40 +4,42 @@ A Homebridge plugin for controlling Tuya devices locally without cloud dependenc
 
 ## Features
 
-- Local control of Tuya devices without cloud dependency
-- Real-time status updates
-- Support for fan and light combination devices
-- HomeKit integration for:
-  - Fan on/off state and speed control
-  - Light on/off state and brightness control
+- Local control of Tuya devices, no cloud dependency
+- Finds fans on the network by their own UDP announcements, so DHCP address changes need no config change
+- Holds one connection per fan, reconnects forever with backoff, and recovers by itself
+- Shows "No Response" in the Home app while a fan is unreachable (a fan whose wall switch is off is normal)
+- HomeKit services per fixture: fan (on/off, speed in 6 steps, direction) and light (on/off, brightness)
 
 ## Prerequisites
 
-1. Homebridge installed and running
-2. Tuya device(s) set up and connected to your local network
-3. Device local keys (see [Obtaining Device Keys](#obtaining-device-keys))
+1. Homebridge installed and running, on the same network (and broadcast domain) as the fans
+2. Fans set up in the Tuya / Smart Life app
+3. Each fan's device ID and local key (see [Obtaining Device Keys](#obtaining-device-keys))
 
 ## Installation
 
 ```bash
-npm install -g homebridge-localtuya@beta
+npm install -g homebridge-localtuya
 ```
 
 ## Configuration
 
-Configure through Homebridge UI or by editing `config.json`:
+Configure through the Homebridge UI or `config.json`:
 
 ```json
 {
   "platforms": [
     {
       "platform": "LocalTuya",
+      "name": "LocalTuya",
+      "debug": false,
       "devices": [
         {
-          "name": "Living Room Fan",
-          "id": "device_id",
-          "key": "local_key",
-          "ip": "device_ip",
+          "name": "Example Fan",
+          "id": "00000000000000000000",
+          "key": "0123456789abcdef",
+          "ip": "192.0.2.10",
+          "version": "3.3",
           "type": "fanLight"
         }
       ]
@@ -46,17 +48,30 @@ Configure through Homebridge UI or by editing `config.json`:
 }
 ```
 
-### Required Device Parameters
+- `name` (required): display name in HomeKit
+- `id` (required): Tuya device ID
+- `key` (required): local key, exactly 16 characters
+- `type`: only `fanLight` is supported
+- `ip` (optional): fallback address used only until the fan is seen on the network
+- `version` (optional): protocol version used only until the fan announces its own; defaults to 3.3
+- `debug` (optional, platform level): put detailed connection logging in the normal log
 
-- `name`: Display name in HomeKit
-- `id`: Device ID from Tuya
-- `key`: Local encryption key
-- `ip`: Device's local IP address
-- `type`: Device type (currently only "fanLight" supported)
+A bad device entry is skipped with a warning; the others keep working. Discovery listens on UDP ports 6666
+and 6667, so the Homebridge host needs to receive broadcasts (host networking when using Docker).
+
+## Verifying before enabling
+
+A read-only probe never writes to a fan. From the Homebridge host or container:
+
+```bash
+node dist/probe.js --config /homebridge/config.json --seconds 120
+```
+
+It prints discovery sightings, connection changes and state updates, then a per-fan summary.
 
 ## Obtaining Device Keys
 
-### Method 1: Smart Life App (Recommended)
+### Method 1: Smart Life App 
 
 1. Install Smart Life app and add your devices
 2. Use third-party tools to extract local keys from the app
@@ -93,25 +108,26 @@ Configure through Homebridge UI or by editing `config.json`:
 
 ## Supported Devices
 
-Currently optimized for:
-- Fan/light combination devices (Designers Fountain ceiling fans)
-- Devices using Tuya protocol version 3.3
+Designers Fountain ceiling fan/light fixtures (Tuya protocol 3.3). Data points used: 20 light on, 22 brightness,
+51 fan on, 53 speed (1 to 6), 54 direction.
 
 ## Troubleshooting
 
-1. Ensure device is connected to local network
-2. Verify device IP address is correct and static
-3. Confirm local key is correct
-4. Check device is using compatible protocol version (3.3)
+1. Check the log: connection changes are logged once, and a fan that stays offline is mentioned at most hourly.
+2. A fan that is off at its wall switch is offline until the switch is turned back on; it reconnects within seconds.
+3. "the local key may have changed" means the fan answers but its key no longer works (for example it was
+   re-paired in the Tuya app); fetch the new key and update the config.
+4. Enable `debug` for per-attempt detail.
 
-## Contributing
+## Development
 
-This is a beta version focused on fan/light combination devices. Please report issues on GitHub.
+```bash
+npm install
+npm run lint && npm run build && npm test
+```
+
+`dist/` is committed on purpose; rebuild it before committing.
 
 ## License
 
-MIT
-
----
-
-For more information about Homebridge, visit the [Homebridge documentation](https://developers.homebridge.io/).
+Apache-2.0

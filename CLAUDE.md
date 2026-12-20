@@ -1,32 +1,58 @@
-# CRITICAL: READ THIS FIRST
+# homebridge-localtuya
 
-## Working Baseline Version
-- Version: 0.0.1-beta.1
-- Git commit: 42562da
-- Status: **WORKING CORRECTLY**
-- Published on npm with beta tag
+Homebridge platform plugin (TypeScript, ESM) that controls Designers Fountain ceiling fan/light fixtures
+over the LAN with `tuyapi` (Tuya protocol 3.3). It runs unattended at a house where nobody can restart it,
+so the guiding rule is: after any failure it must recover by itself.
 
-## WARNING
-DO NOT FUCK WITH THIS WORKING VERSION. Previous attempts to "fix" or "improve" minor issues resulted in completely breaking the plugin. Unless explicitly asked to make specific changes, maintain this working baseline.
+## Architecture
 
-## Key Details
-- Using tuyapi instead of tinytuya
-- TypeScript checks temporarily disabled for publishing
-- Successfully shows up in Homebridge UI plugin search
+- `src/discovery.ts` - one shared UDP listener (6666 plaintext, 6667 encrypted with the well-known key) that
+  keeps a live map of device ID to IP and protocol version. `parseAnnouncement()` is pure and never throws.
+  Rebinds itself after any socket error or close. This is why DHCP address changes do not matter.
+- `src/fanLink.ts` - one `FanLink` per fixture; owns the connection lifecycle. It is level-triggered: the
+  platform calls `tick()` about once a second (and immediately when discovery sees the device) and each tick
+  decides what to do from the state and the clock. No attempt depends on a previously scheduled timer, so it
+  cannot get stuck. There is no give-up state. Clock, client factory, discovery lookup and logger are injected.
+  Writes reject at once when offline, are coalesced for about 50 ms into one `multiple` message, and never queue.
+  A link never connects to an address that discovery says now belongs to a different device (`ipOwner`), because
+  routers hand a switched-off fan's old address to something else.
+- `src/mapping.ts` + `src/platformAccessory.ts` - pure data point to HomeKit conversions and the Fanv2 +
+  Lightbulb services. `onGet` never does I/O; it throws `HapStatusError(SERVICE_COMMUNICATION_FAILURE)` when the
+  link is offline so Home shows "No Response".
+- `src/platform.ts`, `src/config.ts` - wiring, config validation (a bad entry is skipped with a warning), one tick interval.
+- `src/tuyaClient.ts` - the only place that constructs `tuyapi`. `src/probe.ts` - read-only CLI check (never writes).
 
-## Critical Changes That Led to Working Version
-1. Changed from tinytuya to tuyapi
-2. Set version to 0.0.1-beta.1
-3. Disabled TypeScript checks in package.json prepublishOnly script
-4. Published with beta tag
+Data points: 20 light on, 22 brightness 10..1000, 51 fan on, 53 speed 1..6, 54 direction forward/reverse.
 
-## Next Time
-If asked to work on this project:
-1. Check this commit is still the baseline
-2. Do NOT attempt to "fix" TypeScript issues unless specifically requested
-3. Do NOT modify any working functionality unless specifically requested
-4. If changes are needed, create a new branch from this working version
-5. NEVER add the dist directory to .gitignore - compiled files MUST be committed
+## tuyapi traps (7.7.1, verified from its source)
+
+- `'error'` can carry a string, not just an `Error`; normalise before touching `.message`.
+- An instance with no `'error'` listener crashes the process when it emits one. Attach listeners first.
+- `disconnect()` returns early if tuyapi does not consider itself connected, leaving a hung socket alive.
+  Teardown must also destroy `instance.client`.
+- `get()`/`set()` open a connection themselves (with internal retries) if called while disconnected. After
+  teardown `FanLink` replaces `connect()` on the dead instance so those retries cannot open a stray socket.
+- `get()` has no timeout of its own; `FanLink` enforces deadlines from `tick()`.
+- Never reuse an instance. Never issue a `get` and a `set` concurrently (responses are matched by sequence number).
+- It never reconnects; a dropped socket arrives as `'disconnected'`. Use `issueGetOnConnect: false`.
+
+## HomeKit identity (do not change; the bridge is paired and rooms/automations depend on it)
+
+- `PLUGIN_NAME` `homebridge-localtuya`, `PLATFORM_NAME` `LocalTuya` in `src/settings.ts`.
+- Accessory UUID is `api.hap.uuid.generate(device.id)`; one accessory per fixture with `Fanv2` and `Lightbulb`
+  via `getService(...) || addService(...)`, no subtypes. Never rename cached accessories.
+- Config shape `{ name, devices: [{ name, id, key, ip?, version?, type }] }` must keep working.
+- Never persist the local key in `accessory.context` (only `{ id, name }`), never log it, never put real
+  device IDs, keys or IPs in the repo.
+
+## Build and test
+
+- `dist/` is committed on purpose. Run `npm run build` and commit the result. NEVER add `dist` to `.gitignore`.
+- `npm run lint`, `npm run build`, `npm test` (node:test via tsx, all fakes, no network needed) and
+  `npm run typecheck` (type-checks the tests) must all pass with zero warnings.
+- Probe, inside the Homebridge container, before enabling the plugin:
+  `node dist/probe.js --config /homebridge/config.json --seconds 120`
+- Production runs Node 24; do not use APIs newer than Node 22.
 
 ## Version Management
 
@@ -76,59 +102,3 @@ npm run version:major   # Major version for breaking changes
 - All changes during beta development
 - Increment beta number for each published beta
 - Move to stable version when thoroughly tested
-
-## State of the Project (2025-07-23)
-
-### Current Version
-- Version: 0.0.1-beta.2
-- Branch: latest
-- Status: Working but unreleased
-
-### Core Features
-- Local control of Tuya devices (no cloud dependency)
-- Fan/light combination device support
-- Device state caching and validation
-- Offline device handling
-- HomeKit status integration
-
-### Recent Improvements
-1. Error Handling
-   - Better offline device detection
-   - Exponential backoff for retries
-   - Graceful handling of wall switch power-off
-   - Device state validation and safe parsing
-
-2. Performance
-   - State caching with 500ms timeout
-   - Operation timeouts (1s)
-   - Reduced refresh frequency (10s)
-   - Batched operations where possible
-
-3. Stability
-   - Proper cleanup of resources
-   - Better handling of reconnection
-   - HomeKit state consistency
-   - Initialization DPS code handling
-
-### Known Limitations
-1. Device Types
-   - Currently only supports fan/light combo devices
-   - Specifically tested with Designers Fountain ceiling fans
-   - Limited to Tuya protocol version 3.3
-
-2. Configuration
-   - Requires manual entry of device IDs and local keys
-   - IP addresses must be static or DHCP reserved
-   - Wall switches must stay on for device control
-
-### Next Steps
-1. Finish publishing 0.0.1-beta.2 with:
-   - Fixed linting errors
-   - Improved type safety
-   - Better error handling
-
-2. Consider future improvements:
-   - Support for more device types
-   - Automatic device discovery
-   - More configuration options
-   - Improved error reporting

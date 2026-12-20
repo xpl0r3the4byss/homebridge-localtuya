@@ -1,30 +1,21 @@
-import type { CharacteristicValue, PlatformAccessory } from 'homebridge';
+import type { PlatformAccessory } from 'homebridge';
 import type { LocalTuyaPlatform } from './platform.js';
+import type { FanLink } from './fanLink.js';
+/**
+ * HomeKit face of one fixture: a Fanv2 and a Lightbulb service. Handlers never do I/O:
+ * reads come from the link's snapshot, writes go through link.set().
+ */
 export declare class TuyaAccessory {
     private readonly platform;
     private readonly accessory;
-    private fanService;
-    private lightService;
-    private device;
-    private state;
-    private readonly cacheTimeout;
-    private refreshInterval;
-    private retryTimeout;
-    constructor(platform: LocalTuyaPlatform, accessory: PlatformAccessory);
-    private isCacheValid;
-    private handleDeviceError;
-    private handleDeviceConnected;
-    private handleDeviceDisconnected;
-    private scheduleRetry;
-    private safeDeviceOperation;
-    private refreshState;
-    setFanActive(value: CharacteristicValue): Promise<void>;
-    getFanActive(): Promise<CharacteristicValue>;
-    setFanSpeed(value: CharacteristicValue): Promise<void>;
-    getFanSpeed(): Promise<CharacteristicValue>;
-    setLightOn(value: CharacteristicValue): Promise<void>;
-    getLightOn(): Promise<CharacteristicValue>;
-    setLightBrightness(value: CharacteristicValue): Promise<void>;
-    getLightBrightness(): Promise<CharacteristicValue>;
-    destroy(): void;
+    private readonly link;
+    private readonly fanService;
+    private readonly lightService;
+    constructor(platform: LocalTuyaPlatform, accessory: PlatformAccessory, link: FanLink, deviceId: string, deviceName: string);
+    private commFailure;
+    private readSnapshot;
+    private write;
+    private setFanSpeed;
+    private setBrightness;
+    private pushState;
 }

@@ -32,14 +32,14 @@
               "title": "Local Key",
               "type": "string",
               "required": true,
-              "description": "The local key for the device"
+              "description": "The local key for the device (16 characters)"
             },
             "ip": {
-              "title": "IP Address",
+              "title": "IP Address (fallback)",
               "type": "string",
-              "required": true,
+              "required": false,
               "format": "ipv4",
-              "description": "The local IP address of the device"
+              "description": "Optional. Only used until the fan is seen on the network; after that the address is learned automatically."
             },
             "type": {
               "title": "Device Type",
@@ -50,12 +50,27 @@
               "oneOf": [
                 {
                   "title": "Fan with Light",
-                  "enum": ["fanLight"]
+                  "enum": [
+                    "fanLight"
+                  ]
                 }
               ]
+            },
+            "version": {
+              "title": "Protocol Version",
+              "type": "string",
+              "required": false,
+              "placeholder": "3.3",
+              "description": "Optional. Tuya protocol version, used only until the fan announces its own. Defaults to 3.3."
             }
           }
         }
+      },
+      "debug": {
+        "title": "Debug logging",
+        "type": "boolean",
+        "default": false,
+        "description": "Show detailed connection logging in the normal log."
       }
     }
   }

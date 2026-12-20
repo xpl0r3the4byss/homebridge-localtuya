@@ -1,30 +1,21 @@
 import type { API, Characteristic, DynamicPlatformPlugin, Logging, PlatformAccessory, PlatformConfig, Service } from 'homebridge';
-/**
- * HomebridgePlatform
- * This class is the main constructor for your plugin, this is where you should
- * parse the user config and discover/register accessories with Homebridge.
- */
 export declare class LocalTuyaPlatform implements DynamicPlatformPlugin {
     readonly log: Logging;
     readonly config: PlatformConfig;
     readonly api: API;
     readonly Service: typeof Service;
     readonly Characteristic: typeof Characteristic;
+    /** Restored cached accessories by UUID. */
     readonly accessories: Map<string, PlatformAccessory>;
-    private readonly accessoryHandlers;
-    readonly discoveredCacheUUIDs: string[];
-    readonly CustomServices: any;
-    readonly CustomCharacteristics: any;
+    private readonly links;
+    private readonly handlers;
+    private discovery;
+    private tickTimer;
+    private debug;
     constructor(log: Logging, config: PlatformConfig, api: API);
-    /**
-     * This function is invoked when homebridge restores cached accessories from disk at startup.
-     * It should be used to set up event handlers for characteristics and update respective values.
-     */
+    /** Called by Homebridge for each accessory restored from the cache. */
     configureAccessory(accessory: PlatformAccessory): void;
-    /**
-     * This is an example method showing how to register discovered accessories.
-     * Accessories must only be registered once, previously created accessories
-     * must not be registered again to prevent "duplicate UUID" errors.
-     */
-    discoverDevices(): Promise<void>;
+    private makeLogger;
+    private discoverDevices;
+    private shutdown;
 }

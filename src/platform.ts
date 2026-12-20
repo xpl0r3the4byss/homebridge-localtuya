@@ -1,31 +1,26 @@
 import type { API, Characteristic, DynamicPlatformPlugin, Logging, PlatformAccessory, PlatformConfig, Service } from 'homebridge';
 
+import { parseConfig } from './config.js';
+import { Discovery } from './discovery.js';
+import { FanLink, type LinkLogger } from './fanLink.js';
 import { TuyaAccessory } from './platformAccessory.js';
 import { PLATFORM_NAME, PLUGIN_NAME } from './settings.js';
-// We don't use TuyAPI directly in this file, it's used in platformAccessory.ts
+import { createTuyaClientFactory } from './tuyaClient.js';
 
-// This is only required when using Custom Services and Characteristics not support by HomeKit
-import { EveHomeKitTypes } from 'homebridge-lib/EveHomeKitTypes';
+const TICK_INTERVAL_MS = 1000;
 
-/**
- * HomebridgePlatform
- * This class is the main constructor for your plugin, this is where you should
- * parse the user config and discover/register accessories with Homebridge.
- */
 export class LocalTuyaPlatform implements DynamicPlatformPlugin {
   public readonly Service: typeof Service;
   public readonly Characteristic: typeof Characteristic;
 
-  // this is used to track restored cached accessories and their handlers
+  /** Restored cached accessories by UUID. */
   public readonly accessories: Map<string, PlatformAccessory> = new Map();
-  private readonly accessoryHandlers: Map<string, TuyaAccessory> = new Map();
-  public readonly discoveredCacheUUIDs: string[] = [];
 
-  // This is only required when using Custom Services and Characteristics not support by HomeKit
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  public readonly CustomServices: any;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  public readonly CustomCharacteristics: any;
+  private readonly links: Map<string, FanLink> = new Map();
+  private readonly handlers: TuyaAccessory[] = [];
+  private discovery: Discovery | undefined;
+  private tickTimer: NodeJS.Timeout | undefined;
+  private debug = false;
 
   constructor(
     public readonly log: Logging,
@@ -35,138 +30,120 @@ export class LocalTuyaPlatform implements DynamicPlatformPlugin {
     this.Service = api.hap.Service;
     this.Characteristic = api.hap.Characteristic;
 
-    // This is only required when using Custom Services and Characteristics not support by HomeKit
-    this.CustomServices = new EveHomeKitTypes(this.api).Services;
-    this.CustomCharacteristics = new EveHomeKitTypes(this.api).Characteristics;
-
-    this.log.debug('Finished initializing platform:', this.config.name);
-
-    // When this event is fired it means Homebridge has restored all cached accessories from disk.
-    // Dynamic Platform plugins should only register new accessories after this event was fired,
-    // in order to ensure they weren't added to homebridge already. This event can also be used
-    // to start discovery of new accessories.
     this.api.on('didFinishLaunching', () => {
-      log.debug('Executed didFinishLaunching callback');
-      // run the method to discover / register your devices as accessories
-      this.discoverDevices();
+      try {
+        this.discoverDevices();
+      } catch (err) {
+        this.log.error(`Startup failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
     });
+    this.api.on('shutdown', () => this.shutdown());
   }
 
-  /**
-   * This function is invoked when homebridge restores cached accessories from disk at startup.
-   * It should be used to set up event handlers for characteristics and update respective values.
-   */
-  configureAccessory(accessory: PlatformAccessory) {
+  /** Called by Homebridge for each accessory restored from the cache. */
+  configureAccessory(accessory: PlatformAccessory): void {
     this.log.info('Loading accessory from cache:', accessory.displayName);
-
-    // add the restored accessory to the accessories cache, so we can track if it has already been registered
     this.accessories.set(accessory.UUID, accessory);
   }
 
-  /**
-   * This is an example method showing how to register discovered accessories.
-   * Accessories must only be registered once, previously created accessories
-   * must not be registered again to prevent "duplicate UUID" errors.
-   */
-  async discoverDevices() {
-    // Get devices from config
-    const configDevices = this.config.devices || [];
-    
-    // Read devices.json if it exists
-    try {
-      const fs = await import('fs');
-      const path = await import('path');
-      
-      // Get directory of current module
-      const moduleDir = path.dirname(new URL(import.meta.url).pathname);
-      const devicesPath = path.resolve(moduleDir, '../../devices.json');
-      
-      if (fs.existsSync(devicesPath)) {
-        const devicesJson = JSON.parse(fs.readFileSync(devicesPath, 'utf8'));
-        if (Array.isArray(devicesJson)) {
-          for (const device of devicesJson) {
-            if (!configDevices.find((d: { id: string }) => d.id === device.id)) {
-              configDevices.push({
-                name: device.name,
-                id: device.id,
-                key: device.key,
-                ip: device.ip,
-                type: 'fanLight', // Default type for our fan/light combo
-              });
-            }
-          }
+  private makeLogger(): LinkLogger {
+    return {
+      info: (m) => this.log.info(m),
+      warn: (m) => this.log.warn(m),
+      debug: (m) => (this.debug ? this.log.info(`[debug] ${m}`) : this.log.debug(m)),
+    };
+  }
+
+  private discoverDevices(): void {
+    const parsed = parseConfig(this.config, (m) => this.log.warn(m));
+    this.debug = parsed.debug;
+    const logger = this.makeLogger();
+
+    const discovery = new Discovery({ log: logger });
+    this.discovery = discovery;
+
+    const toUpdate: PlatformAccessory[] = [];
+    const toRegister: PlatformAccessory[] = [];
+    const wantedUuids = new Set<string>();
+
+    for (const id of parsed.allIds) {
+      wantedUuids.add(this.api.hap.uuid.generate(id));
+    }
+
+    for (const device of parsed.devices) {
+      try {
+        const uuid = this.api.hap.uuid.generate(device.id);
+        let accessory = this.accessories.get(uuid);
+        if (accessory) {
+          this.log.info('Restoring existing accessory from cache:', accessory.displayName);
+          toUpdate.push(accessory);
+        } else {
+          this.log.info('Adding new accessory:', device.name);
+          accessory = new this.api.platformAccessory(device.name, uuid);
+          toRegister.push(accessory);
         }
+        // Only identity goes into the cache. The local key must never be persisted there.
+        accessory.context.device = { id: device.id, name: device.name };
+
+        const link = new FanLink({
+          id: device.id,
+          name: device.name,
+          configuredIp: device.ip,
+          configuredVersion: device.version,
+          now: Date.now,
+          createClient: createTuyaClientFactory(device.id, device.key),
+          lookup: (id) => discovery.lookup(id),
+          ipOwner: (ip) => discovery.ownerOf(ip),
+          log: logger,
+        });
+        this.links.set(device.id, link);
+        this.handlers.push(new TuyaAccessory(this, accessory, link, device.id, device.name));
+      } catch (err) {
+        this.log.error(`Could not set up "${device.name}": ${err instanceof Error ? err.message : String(err)}`);
       }
-    } catch (error) {
-      this.log.debug('No devices.json found or error reading it:', error);
     }
 
-    // loop over the discovered devices and register each one if it has not already been registered
-    for (const device of configDevices) {
-      // generate a unique id for the accessory this should be generated from
-      // something globally unique, but constant, for example, the device serial
-      // number or MAC address
-      const uuid = this.api.hap.uuid.generate(device.id);
-
-      // see if an accessory with the same uuid has already been registered and restored from
-      // the cached devices we stored in the `configureAccessory` method above
-      const existingAccessory = this.accessories.get(uuid);
-
-      if (existingAccessory) {
-        // the accessory already exists
-        this.log.info('Restoring existing accessory from cache:', existingAccessory.displayName);
-
-        // if you need to update the accessory.context then you should run `api.updatePlatformAccessories`. e.g.:
-        // existingAccessory.context.device = device;
-        // this.api.updatePlatformAccessories([existingAccessory]);
-
-        // create the accessory handler for the restored accessory
-        // this is imported from `platformAccessory.ts`
-        const handler = new TuyaAccessory(this, existingAccessory);
-        this.accessoryHandlers.set(uuid, handler);
-
-        // it is possible to remove platform accessories at any time using `api.unregisterPlatformAccessories`, e.g.:
-        // remove platform accessories when no longer present
-        // this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [existingAccessory]);
-        // this.log.info('Removing existing accessory from cache:', existingAccessory.displayName);
-      } else {
-        // the accessory does not yet exist, so we need to create it
-        this.log.info('Adding new accessory:', device.name);
-
-        // create a new accessory
-        const accessory = new this.api.platformAccessory(device.name, uuid);
-
-        // store a copy of the device object in the `accessory.context`
-        // the `context` property can be used to store any data about the accessory you may need
-        accessory.context.device = device;
-
-        // create the accessory handler for the newly create accessory
-        // this is imported from `platformAccessory.ts`
-        const handler = new TuyaAccessory(this, accessory);
-        this.accessoryHandlers.set(uuid, handler);
-
-        // link the accessory to your platform
-        this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
-      }
-
-      // push into discoveredCacheUUIDs
-      this.discoveredCacheUUIDs.push(uuid);
+    if (toRegister.length > 0) {
+      this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, toRegister);
+    }
+    if (toUpdate.length > 0) {
+      this.api.updatePlatformAccessories(toUpdate);
     }
 
-    // you can also deal with accessories from the cache which are no longer present by removing them from Homebridge
-    // for example, if your plugin logs into a cloud account to retrieve a device list, and a user has previously removed a device
-    // from this cloud account, then this device will no longer be present in the device list but will still be in the Homebridge cache
+    // Cached accessories whose device is no longer in the config at all. Entries that are
+    // present but invalid are kept, so a typo does not wipe a fan's rooms and automations.
     for (const [uuid, accessory] of this.accessories) {
-      if (!this.discoveredCacheUUIDs.includes(uuid)) {
+      if (!wantedUuids.has(uuid)) {
         this.log.info('Removing existing accessory from cache:', accessory.displayName);
-        // Clean up the accessory handler
-        const handler = this.accessoryHandlers.get(uuid);
-        if (handler) {
-          handler.destroy();
-          this.accessoryHandlers.delete(uuid);
-        }
         this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
       }
+    }
+
+    discovery.on('seen', (id: string) => {
+      const link = this.links.get(id);
+      if (link) {
+        link.onSighting();
+        link.tick();
+      }
+    });
+    discovery.start();
+
+    this.tickTimer = setInterval(() => {
+      for (const link of this.links.values()) {
+        link.tick();
+      }
+    }, TICK_INTERVAL_MS);
+    this.tickTimer.unref?.();
+  }
+
+  private shutdown(): void {
+    if (this.tickTimer) {
+      clearInterval(this.tickTimer);
+      this.tickTimer = undefined;
+    }
+    this.discovery?.stop();
+    for (const link of this.links.values()) {
+      link.destroy();
     }
   }
 }
